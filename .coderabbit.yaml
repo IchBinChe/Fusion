@@ -1,0 +1,7 @@
+language: en-US
+
+issue_enrichment:
+  auto_enrich:
+    enabled: true
+  labeling:
+    auto_apply_labels: true

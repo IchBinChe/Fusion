@@ -1,0 +1,75 @@
+name: Issue triage
+
+# Cron, not `issues: opened`, for two reasons:
+#  1. a workflow can only receive issue events for the repo it lives in, and the eventual
+#     target is a repo we do not control;
+#  2. an untrusted trigger carrying write permission is the shape behind the 2026
+#     prompt-injection incidents. A schedule has no attacker-controlled trigger.
+#
+# Two documented behaviours to keep in mind:
+#  - forking a public repo disables scheduled workflows until they are re-enabled;
+#  - a public repo with no activity for 60 days has its scheduled workflows auto-disabled.
+# Both fail silently, so treat "no runs" as a symptom to check, not as "no issues to triage".
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Classify and print, write nothing'
+        type: boolean
+        default: true
+      limit:
+        description: 'Max issues to process'
+        type: string
+        default: '50'
+
+concurrency:
+  group: issue-triage
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    # Specifying any permission sets every unspecified one to none.
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      # Pinned to full commit SHAs: a tag can be moved by anyone who compromises the
+      # action's repository. Immutable releases do not replace this — floating major
+      # tags remain mutable by design.
+      #
+      # A SHA is not provenance. Any commit in a fork network resolves under the parent's
+      # namespace, so an attacker's fork commit can be referenced as if it were upstream's
+      # — this is how aquasecurity/trivy-action was hit. Both SHAs below were verified to
+      # exist in the action's own history, not merely to resolve.
+      #
+      # Pinning also costs us Dependabot security alerts, which GitHub raises only for
+      # semver refs. guard.yml checks these two pins for staleness instead.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '20'
+
+      - name: Classify unlabelled issues
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TARGET_REPO: ${{ github.repository }}
+          # Passed through the environment rather than interpolated into the shell
+          # command: `${{ }}` is substituted before the script runs, which is the
+          # documented script-injection vector.
+          TRIAGE_LIMIT: ${{ inputs.limit || '50' }}
+          TRIAGE_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # Anything other than an explicit "false" means dry run. On a schedule the
+          # input is empty, so scheduled runs write nothing until someone deliberately
+          # changes this. Deliberate: the classifier should be measured before it is
+          # trusted to label unattended.
+          args=(--limit "$TRIAGE_LIMIT")
+          if [ "$TRIAGE_DRY_RUN" != "false" ]; then args+=(--dry-run); fi
+          node .github/triage/classify.mjs "${args[@]}"

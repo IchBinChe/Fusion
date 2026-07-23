@@ -119,3 +119,5 @@ export {
   type RepoConfigMap,
 } from "./repo-config.js";
 export { repoConfigRoutes, getRepoConfig, putRepoConfig, selectRepoConfig } from "./repo-config-routes.js";
+export { issuesRoutes, getIssuesList, getIssuesFilterOptions } from "./issues-routes.js";
+export { subscribeIssuesChanged, notifyIssuesChanged, type IssueMutationKind, type IssuesChangedDetail } from "./issues-events.js";

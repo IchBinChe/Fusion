@@ -2,6 +2,7 @@ import type { PluginContext, PluginRouteDefinition, PluginRouteResponse } from "
 import { hasPersonalAccessToken, resolveGitHubPmSettings } from "./settings.js";
 import { getGitHubAuthDiagnostics } from "./auth.js";
 import { repoConfigRoutes } from "./repo-config-routes.js";
+import { issuesRoutes } from "./issues-routes.js";
 
 function response(status: number, body: Record<string, unknown>): PluginRouteResponse {
   return { status, body };
@@ -43,8 +44,14 @@ FUSI-004 adds the per-repo config routes (GET/PUT /repo-config, PUT
 a single registration point (mirrors the linear-import precedent of one
 route-array export per plugin).
 */
+/*
+FNXC:GithubPmIssues 2026-07-24-03:15:
+FUSI-012 adds the read-only issues-list routes (list/search + filter-option lookups) onto the
+aggregated route list, same one-registration-point pattern as repoConfigRoutes.
+*/
 export const githubPmRoutes: PluginRouteDefinition[] = [
   { method: "GET", path: "/status", handler: getGitHubPmStatus, description: "Report GitHub PM plugin configuration status from settings presence only." },
   { method: "GET", path: "/auth/diagnostics", handler: getGitHubAuthDiagnosticsRoute, description: "Resolve the layered GitHub auth chain and report per-capability scope diagnostics (never the token value)." },
   ...repoConfigRoutes,
+  ...issuesRoutes,
 ];

@@ -102,6 +102,11 @@ function readCursor(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+/** Resolves repo from a WRITE request's BODY (`body.repo`, else the persisted selection) -- mirrors issue-write-routes.ts's `resolveRepoParam`, distinct from this file's own query-based `resolveRepoParam` above (used by the GET routes). */
+function resolveRepoFromBody(body: Record<string, unknown>, ctx: PluginContext): string | null {
+  return normalizeRepoKey(body.repo) ?? resolveSelectedRepo(ctx.settings);
+}
+
 /**
  * GET /discussions/categories — every discussion category for the resolved repo (id/name/slug/
  * emoji/emojiHTML/isAnswerable), feeding the browser's category rail. A discussions-disabled or
@@ -291,6 +296,70 @@ export async function postDiscussionComment(req: unknown, ctx: PluginContext): P
   }
 }
 
+/*
+FNXC:GithubPmDiscussions 2026-07-25-17:30:
+KB-007's two WRITE routes, extending the same discussionRoutes array (never a second
+registration point). `POST /discussions/create` mirrors issue-write-routes.ts's
+create-issue shape: validate a resolved repo + non-empty categoryId/title, run
+`requireConfirmation` BEFORE `requireClient`/any client call, then return GitHub's
+authoritative created discussion (round-trip proof it landed in the CHOSEN category).
+`POST /discussions/answer` marks or unmarks a comment as the Q&A answer depending on the
+`unmark` boolean flag -- kept as ONE route with a flag (documented in PROMPT.md as an
+acceptable alternative to a companion `/discussions/answer/unmark` route) so both directions
+share one validation/confirmation/error-mapping path instead of two near-duplicate handlers.
+*/
+
+/** POST /discussions/create { repo?, categoryId, title, body?, confirmed? } */
+export async function postDiscussionCreate(req: unknown, ctx: PluginContext): Promise<PluginRouteResponse> {
+  const body = readBody(req);
+  const repo = resolveRepoFromBody(body, ctx);
+  const categoryId = readString(body.categoryId);
+  const title = readString(body.title);
+  if (!repo || !categoryId || !title) {
+    return response(400, { ok: false, error: "repo (or a selected repo), a non-empty categoryId, and a non-empty title are required.", code: "validation_error" });
+  }
+
+  const confirmationBlocked = requireConfirmation(body, ctx);
+  if (confirmationBlocked) return confirmationBlocked;
+
+  const client = await requireClient(ctx);
+  if (isRouteResponse(client)) return client;
+
+  const [owner, name] = splitOwnerRepo(repo);
+  try {
+    const discussion = await client.createDiscussion(owner, name, { categoryId, title, body: readString(body.body) });
+    return response(200, { ok: true, repo, discussion });
+  } catch (error) {
+    const mapped = githubErrorToResponse(error);
+    return response(mapped.status, { ok: false, error: mapped.error, code: mapped.code });
+  }
+}
+
+/** POST /discussions/answer { repo?, commentId, unmark?, confirmed? } — marks (default) or unmarks (unmark:true) a top-level DiscussionComment as the Q&A answer. */
+export async function postDiscussionAnswer(req: unknown, ctx: PluginContext): Promise<PluginRouteResponse> {
+  const body = readBody(req);
+  const repo = resolveRepoFromBody(body, ctx);
+  const commentId = readString(body.commentId);
+  if (!repo || !commentId) {
+    return response(400, { ok: false, error: "repo (or a selected repo) and a non-empty commentId are required.", code: "validation_error" });
+  }
+  const unmark = body.unmark === true;
+
+  const confirmationBlocked = requireConfirmation(body, ctx);
+  if (confirmationBlocked) return confirmationBlocked;
+
+  const client = await requireClient(ctx);
+  if (isRouteResponse(client)) return client;
+
+  try {
+    const result = unmark ? await client.unmarkDiscussionCommentAsAnswer(commentId) : await client.markDiscussionCommentAsAnswer(commentId);
+    return response(200, { ok: true, repo, discussion: result });
+  } catch (error) {
+    const mapped = githubErrorToResponse(error);
+    return response(mapped.status, { ok: false, error: mapped.error, code: mapped.code });
+  }
+}
+
 export const discussionRoutes: PluginRouteDefinition[] = [
   { method: "GET", path: "/discussions/categories", handler: getDiscussionCategories, description: "List a repository's discussion categories (id/name/slug/emoji/isAnswerable) for the discussion browser's category rail." },
   { method: "GET", path: "/discussions/list", handler: getDiscussionsList, description: "Browse/search a repository's discussions via GitHub's search(type: DISCUSSION) connection, filtered by category/search/sort/answered." },
@@ -298,4 +367,6 @@ export const discussionRoutes: PluginRouteDefinition[] = [
   { method: "GET", path: "/discussions/comments", handler: getDiscussionCommentsRoute, description: "Read-only: fetch a subsequent page of a discussion's top-level comments." },
   { method: "GET", path: "/discussions/replies", handler: getDiscussionRepliesRoute, description: "Read-only: fetch a subsequent page of a single top-level comment's replies." },
   { method: "POST", path: "/discussions/comments", handler: postDiscussionComment, description: "Post a new top-level discussion comment, or a nested reply when replyToId is supplied." },
+  { method: "POST", path: "/discussions/create", handler: postDiscussionCreate, description: "Create a new discussion in a chosen category and return GitHub's authoritative created object." },
+  { method: "POST", path: "/discussions/answer", handler: postDiscussionAnswer, description: "Mark (default) or unmark (unmark:true) a top-level discussion comment as the Q&A answer." },
 ];

@@ -7,7 +7,9 @@ import {
   getDiscussionDetailRoute,
   getDiscussionRepliesRoute,
   getDiscussionsList,
+  postDiscussionAnswer,
   postDiscussionComment,
+  postDiscussionCreate,
 } from "../discussion-routes.js";
 import { buildDiscussionSearchQuery } from "../github-client.js";
 import { SELECTED_REPO_SETTING_ID } from "../repo-config.js";
@@ -47,7 +49,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("github-pm discussion routes", () => {
-  it("registers exactly the six discussion routes", () => {
+  it("registers exactly the eight discussion routes", () => {
     expect(discussionRoutes.map((r) => `${r.method} ${r.path}`)).toEqual([
       "GET /discussions/categories",
       "GET /discussions/list",
@@ -55,6 +57,8 @@ describe("github-pm discussion routes", () => {
       "GET /discussions/comments",
       "GET /discussions/replies",
       "POST /discussions/comments",
+      "POST /discussions/create",
+      "POST /discussions/answer",
     ]);
   });
 
@@ -376,6 +380,103 @@ describe("github-pm discussion routes", () => {
       vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ message: "Bad credentials super-secret-pat" }, 401)));
       const ctx = ctxFor({ personalAccessToken: "super-secret-pat", confirmWrites: false });
       const result = await postDiscussionComment({ body: { discussionId: "D_1", body: "hello" } }, ctx);
+      expect(JSON.stringify(result.body)).not.toContain("super-secret-pat");
+    });
+  });
+
+  describe("POST /discussions/create (KB-007 write route)", () => {
+    it("400s on a missing categoryId or title", async () => {
+      const result = await postDiscussionCreate({ body: { repo: "acme/widgets", title: "T" } }, ctxFor({ personalAccessToken: "ghp_token" }));
+      expect(result).toMatchObject({ status: 400, body: { code: "validation_error" } });
+    });
+
+    it("blocks an unconfirmed write with confirmWrites on, performing ZERO auth/client calls", async () => {
+      const fetchImpl = vi.fn();
+      vi.stubGlobal("fetch", fetchImpl);
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: true });
+      const result = await postDiscussionCreate({ body: { repo: "acme/widgets", categoryId: "C1", title: "New discussion" } }, ctx);
+      expect(result).toMatchObject({ status: 400, body: { code: "confirmation_required" } });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("creates a discussion and returns GitHub's authoritative object landing in the chosen category", async () => {
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({ data: { repository: { id: "R_1" } } }))
+        .mockResolvedValueOnce(jsonResponse({
+          data: { createDiscussion: { discussion: { id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: "New discussion", category: { id: "C1", name: "Q&A" } } } },
+        }));
+      vi.stubGlobal("fetch", fetchImpl);
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: true });
+      const result = await postDiscussionCreate({ body: { repo: "acme/widgets", categoryId: "C1", title: "New discussion", body: "hello", confirmed: true } }, ctx);
+      expect(result.status).toBe(200);
+      expect((result.body as any).discussion).toMatchObject({ id: "D_9", number: 42, categoryId: "C1", categoryName: "Q&A" });
+    });
+
+    it("maps a GitHubApiError through githubErrorToResponse", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ message: "Not Found" }, 404)));
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: false });
+      const result = await postDiscussionCreate({ body: { repo: "acme/widgets", categoryId: "C1", title: "T" } }, ctx);
+      expect(result).toMatchObject({ status: 404, body: { code: "not_found" } });
+    });
+
+    it("401s when unauthenticated, without leaking the token", async () => {
+      const result = await postDiscussionCreate({ body: { repo: "acme/widgets", categoryId: "C1", title: "T" } }, ctxFor({ confirmWrites: false }));
+      expect(result).toMatchObject({ status: 401, body: { ok: false, authenticated: false, code: "not_authenticated" } });
+    });
+  });
+
+  describe("POST /discussions/answer (KB-007 write route)", () => {
+    it("400s on a missing commentId", async () => {
+      const result = await postDiscussionAnswer({ body: { repo: "acme/widgets" } }, ctxFor({ personalAccessToken: "ghp_token" }));
+      expect(result).toMatchObject({ status: 400, body: { code: "validation_error" } });
+    });
+
+    it("blocks an unconfirmed write with confirmWrites on, performing ZERO auth/client calls", async () => {
+      const fetchImpl = vi.fn();
+      vi.stubGlobal("fetch", fetchImpl);
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: true });
+      const result = await postDiscussionAnswer({ body: { repo: "acme/widgets", commentId: "DC_1" } }, ctx);
+      expect(result).toMatchObject({ status: 400, body: { code: "confirmation_required" } });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("marks a comment as the answer by default (no unmark flag) and returns the refreshed discussion", async () => {
+      const fetchImpl = vi.fn(async () => jsonResponse({
+        data: { markDiscussionCommentAsAnswer: { discussion: { id: "D_1", isAnswered: true, answer: { id: "DC_1" } } } },
+      }));
+      vi.stubGlobal("fetch", fetchImpl);
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: true });
+      const result = await postDiscussionAnswer({ body: { repo: "acme/widgets", commentId: "DC_1", confirmed: true } }, ctx);
+      expect(result.status).toBe(200);
+      expect((result.body as any).discussion).toEqual({ discussionId: "D_1", isAnswered: true, answerCommentId: "DC_1" });
+      const sentVariables = JSON.parse(String((fetchImpl.mock.calls[0][1] as RequestInit).body)).variables;
+      expect(sentVariables.input).toEqual({ id: "DC_1" });
+    });
+
+    it("unmarks a comment as the answer when unmark:true, and returns isAnswered:false/answerCommentId:null", async () => {
+      const fetchImpl = vi.fn(async () => jsonResponse({
+        data: { unmarkDiscussionCommentAsAnswer: { discussion: { id: "D_1", isAnswered: false, answer: null } } },
+      }));
+      vi.stubGlobal("fetch", fetchImpl);
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: false });
+      const result = await postDiscussionAnswer({ body: { repo: "acme/widgets", commentId: "DC_1", unmark: true } }, ctx);
+      expect(result.status).toBe(200);
+      expect((result.body as any).discussion).toEqual({ discussionId: "D_1", isAnswered: false, answerCommentId: null });
+      const sentVariables = JSON.parse(String((fetchImpl.mock.calls[0][1] as RequestInit).body)).variables;
+      expect(sentVariables.input).toEqual({ id: "DC_1" });
+    });
+
+    it("maps a GitHubApiError through githubErrorToResponse", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ message: "Not Found" }, 404)));
+      const ctx = ctxFor({ personalAccessToken: "ghp_token", confirmWrites: false });
+      const result = await postDiscussionAnswer({ body: { repo: "acme/widgets", commentId: "DC_1" } }, ctx);
+      expect(result).toMatchObject({ status: 404, body: { code: "not_found" } });
+    });
+
+    it("never echoes the token in any response body", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ message: "Bad credentials super-secret-pat" }, 401)));
+      const ctx = ctxFor({ personalAccessToken: "super-secret-pat", confirmWrites: false });
+      const result = await postDiscussionAnswer({ body: { repo: "acme/widgets", commentId: "DC_1" } }, ctx);
       expect(JSON.stringify(result.body)).not.toContain("super-secret-pat");
     });
   });

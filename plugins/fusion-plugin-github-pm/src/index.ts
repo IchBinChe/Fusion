@@ -88,6 +88,7 @@ export type {
   GitHubIssueSearchOptions,
   GitHubIssueSearchPage,
   GitHubMilestone,
+  GitHubRepositoryFeatures,
 } from "./github-client.js";
 export { GITHUB_TIMELINE_KEY_EVENTS } from "./github-client.js";
 export {

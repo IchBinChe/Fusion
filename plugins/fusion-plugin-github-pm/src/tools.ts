@@ -540,6 +540,87 @@ export const githubPmAddDiscussionCommentTool: PluginToolDefinition = {
   },
 };
 
+/*
+FNXC:GithubPmDiscussions 2026-07-25-17:40:
+KB-007 agent-write tools: create-discussion + mark/unmark-answer, mirroring the FUSI-014/
+KB-002/KB-003/KB-006 write-tool shape exactly (`requireToolConfirmation` BEFORE
+`resolveRepoAndClient`/any client call, `isGitHubApiError` mapping, token never echoed).
+Both run server-side and deliberately do NOT call any browser-only pub/sub.
+*/
+export const githubPmCreateDiscussionTool: PluginToolDefinition = {
+  name: "github_pm_create_discussion",
+  description: "Create a new GitHub discussion in a chosen category (categoryId from the repo's discussion categories).",
+  parameters: {
+    type: "object",
+    properties: {
+      repo: { type: "string", description: "owner/repo. Omit to use the currently selected repo." },
+      categoryId: { type: "string", description: "The target discussion category's GraphQL node id (required)." },
+      title: { type: "string", description: "Discussion title (required)." },
+      body: { type: "string", description: "Discussion body markdown." },
+      confirmed: { type: "boolean", description: "Set true to confirm this write. Required when the plugin's 'Confirm writes' setting is on." },
+    },
+    required: ["categoryId", "title"],
+  },
+  execute: async (params, ctx: PluginContext) => {
+    const p = params as Record<string, unknown>;
+    const categoryId = typeof p.categoryId === "string" ? p.categoryId.trim() : "";
+    const title = typeof p.title === "string" ? p.title.trim() : "";
+    if (!categoryId || !title) return textResult("A non-empty 'categoryId' and 'title' are required to create a discussion.", undefined, true);
+    const confirmationBlocked = requireToolConfirmation(ctx, p.confirmed);
+    if (confirmationBlocked) return confirmationBlocked;
+    const resolved = await resolveRepoAndClient(ctx, p.repo);
+    if (isToolResult(resolved)) return resolved;
+    try {
+      const discussion = await resolved.client.createDiscussion(resolved.owner, resolved.repo, {
+        categoryId,
+        title,
+        body: typeof p.body === "string" ? p.body : undefined,
+      });
+      return textResult(`Created discussion #${discussion.number}: ${discussion.title} in "${discussion.categoryName ?? categoryId}".`, { discussion });
+    } catch (error) {
+      if (isGitHubApiError(error)) return textResult(error.message, { code: error.code }, true);
+      return textResult("Discussion creation failed unexpectedly.", undefined, true);
+    }
+  },
+};
+
+export const githubPmMarkDiscussionAnswerTool: PluginToolDefinition = {
+  name: "github_pm_mark_discussion_answer",
+  description: "Mark (default) or unmark (unmark:true) a top-level GitHub discussion comment as the Q&A answer.",
+  parameters: {
+    type: "object",
+    properties: {
+      repo: { type: "string", description: "owner/repo. Omit to use the currently selected repo." },
+      commentId: { type: "string", description: "The top-level DiscussionComment's GraphQL node id (required)." },
+      unmark: { type: "boolean", description: "Set true to unmark this comment as the answer instead of marking it." },
+      confirmed: { type: "boolean", description: "Set true to confirm this write. Required when the plugin's 'Confirm writes' setting is on." },
+    },
+    required: ["commentId"],
+  },
+  execute: async (params, ctx: PluginContext) => {
+    const p = params as Record<string, unknown>;
+    const commentId = typeof p.commentId === "string" ? p.commentId.trim() : "";
+    if (!commentId) return textResult("A non-empty 'commentId' is required to mark or unmark a discussion answer.", undefined, true);
+    const unmark = p.unmark === true;
+    const confirmationBlocked = requireToolConfirmation(ctx, p.confirmed);
+    if (confirmationBlocked) return confirmationBlocked;
+    const resolved = await resolveRepoAndClient(ctx, p.repo);
+    if (isToolResult(resolved)) return resolved;
+    try {
+      const result = unmark
+        ? await resolved.client.unmarkDiscussionCommentAsAnswer(commentId)
+        : await resolved.client.markDiscussionCommentAsAnswer(commentId);
+      return textResult(
+        unmark ? `Unmarked comment ${commentId} as the answer.` : `Marked comment ${commentId} as the answer.`,
+        { discussion: result },
+      );
+    } catch (error) {
+      if (isGitHubApiError(error)) return textResult(error.message, { code: error.code }, true);
+      return textResult("Discussion answer change failed unexpectedly.", undefined, true);
+    }
+  },
+};
+
 export const githubPmTools: PluginToolDefinition[] = [
   githubPmStatusTool,
   githubPmCreateIssueTool,
@@ -554,4 +635,6 @@ export const githubPmTools: PluginToolDefinition[] = [
   githubPmSetMilestoneStateTool,
   githubPmDeleteMilestoneTool,
   githubPmAddDiscussionCommentTool,
+  githubPmCreateDiscussionTool,
+  githubPmMarkDiscussionAnswerTool,
 ];

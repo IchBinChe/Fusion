@@ -3,12 +3,14 @@ import type { PluginContext } from "@fusion/plugin-sdk";
 import {
   githubPmAddDiscussionCommentTool,
   githubPmCommentIssueTool,
+  githubPmCreateDiscussionTool,
   githubPmCreateIssueTool,
   githubPmCreateLabelTool,
   githubPmCreateMilestoneTool,
   githubPmDeleteLabelTool,
   githubPmDeleteMilestoneTool,
   githubPmEditIssueTool,
+  githubPmMarkDiscussionAnswerTool,
   githubPmSetIssueStateTool,
   githubPmSetMilestoneStateTool,
   githubPmStatusTool,
@@ -65,6 +67,8 @@ describe("github-pm plugin tools", () => {
       "github_pm_set_milestone_state",
       "github_pm_delete_milestone",
       "github_pm_add_discussion_comment",
+      "github_pm_create_discussion",
+      "github_pm_mark_discussion_answer",
     ]);
   });
 
@@ -518,6 +522,113 @@ describe("github_pm_add_discussion_comment (KB-006)", () => {
     const fetchImpl = vi.fn();
     vi.stubGlobal("fetch", fetchImpl);
     const result = await githubPmAddDiscussionCommentTool.execute({ repo: "acme/widgets", discussionId: "D_1", body: "hi" }, ctx({ personalAccessToken: "ghp_token", confirmWrites: true }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("confirmation");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});
+
+/*
+FNXC:GithubPmDiscussions 2026-07-25-17:45:
+KB-007 agent-tool tests: create-discussion + mark/unmark-answer, mirroring the KB-006
+add-discussion-comment tool test shape exactly.
+*/
+describe("github_pm_create_discussion (KB-007)", () => {
+  it("isError on a missing categoryId or title", async () => {
+    const result = await githubPmCreateDiscussionTool.execute({ title: "T" }, ctx({ personalAccessToken: "ghp_token", confirmWrites: false }));
+    expect(result.isError).toBe(true);
+  });
+
+  it("creates a discussion and reports the authoritative created object", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { repository: { id: "R_1" } } }))
+      .mockResolvedValueOnce(jsonResponse({
+        data: { createDiscussion: { discussion: { id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: "New discussion", category: { id: "C1", name: "Q&A" } } } },
+      }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const result = await githubPmCreateDiscussionTool.execute(
+      { repo: "acme/widgets", categoryId: "C1", title: "New discussion", confirmed: true },
+      ctx({ personalAccessToken: "ghp_token" }),
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.details).toMatchObject({ discussion: { number: 42, categoryId: "C1", categoryName: "Q&A" } });
+    vi.unstubAllGlobals();
+  });
+
+  it("missing repo/selection yields isError:true with an actionable message", async () => {
+    const result = await githubPmCreateDiscussionTool.execute({ categoryId: "C1", title: "T", confirmed: true }, ctx({}));
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("No repository was specified");
+  });
+
+  it("unauthenticated yields isError:true with an actionable message", async () => {
+    const result = await githubPmCreateDiscussionTool.execute({ repo: "acme/widgets", categoryId: "C1", title: "T", confirmed: true }, ctx({}));
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("not authenticated");
+  });
+
+  it("blocks an unconfirmed write with confirmWrites ON, performing ZERO auth/client calls", async () => {
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const result = await githubPmCreateDiscussionTool.execute({ repo: "acme/widgets", categoryId: "C1", title: "T" }, ctx({ personalAccessToken: "ghp_token", confirmWrites: true }));
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("confirmation");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("github_pm_mark_discussion_answer (KB-007)", () => {
+  it("isError on a missing commentId", async () => {
+    const result = await githubPmMarkDiscussionAnswerTool.execute({}, ctx({ personalAccessToken: "ghp_token", confirmWrites: false }));
+    expect(result.isError).toBe(true);
+  });
+
+  it("marks a comment as the answer by default (no unmark) and reports the refreshed discussion", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      data: { markDiscussionCommentAsAnswer: { discussion: { id: "D_1", isAnswered: true, answer: { id: "DC_1" } } } },
+    }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const result = await githubPmMarkDiscussionAnswerTool.execute(
+      { repo: "acme/widgets", commentId: "DC_1", confirmed: true },
+      ctx({ personalAccessToken: "ghp_token" }),
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.details).toMatchObject({ discussion: { discussionId: "D_1", isAnswered: true, answerCommentId: "DC_1" } });
+    vi.unstubAllGlobals();
+  });
+
+  it("unmarks a comment as the answer when unmark:true and reports isAnswered:false/answerCommentId:null", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      data: { unmarkDiscussionCommentAsAnswer: { discussion: { id: "D_1", isAnswered: false, answer: null } } },
+    }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const result = await githubPmMarkDiscussionAnswerTool.execute(
+      { repo: "acme/widgets", commentId: "DC_1", unmark: true, confirmed: true },
+      ctx({ personalAccessToken: "ghp_token" }),
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.details).toMatchObject({ discussion: { discussionId: "D_1", isAnswered: false, answerCommentId: null } });
+    vi.unstubAllGlobals();
+  });
+
+  it("missing repo/selection yields isError:true with an actionable message", async () => {
+    const result = await githubPmMarkDiscussionAnswerTool.execute({ commentId: "DC_1", confirmed: true }, ctx({}));
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("No repository was specified");
+  });
+
+  it("unauthenticated yields isError:true with an actionable message", async () => {
+    const result = await githubPmMarkDiscussionAnswerTool.execute({ repo: "acme/widgets", commentId: "DC_1", confirmed: true }, ctx({}));
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("not authenticated");
+  });
+
+  it("blocks an unconfirmed write with confirmWrites ON, performing ZERO auth/client calls", async () => {
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const result = await githubPmMarkDiscussionAnswerTool.execute({ repo: "acme/widgets", commentId: "DC_1" }, ctx({ personalAccessToken: "ghp_token", confirmWrites: true }));
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("confirmation");
     expect(fetchImpl).not.toHaveBeenCalled();

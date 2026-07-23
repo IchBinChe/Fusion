@@ -37,7 +37,12 @@ describe("github-pm plugin routes", () => {
     vi.unstubAllGlobals();
   });
 
-  it("registers exactly the /status route", () => {
-    expect(githubPmRoutes.map((route) => `${route.method} ${route.path}`)).toEqual(["GET /status"]);
+  it("registers the /status route plus the FUSI-004 repo-config routes", () => {
+    expect(githubPmRoutes.map((route) => `${route.method} ${route.path}`)).toEqual([
+      "GET /status",
+      "GET /repo-config",
+      "PUT /repo-config",
+      "PUT /repo-config/select",
+    ]);
   });
 });

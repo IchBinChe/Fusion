@@ -46,3 +46,20 @@ export default plugin;
 export { githubPmSettingsSchema, resolveGitHubPmSettings, hasPersonalAccessToken, GITHUB_PM_PLUGIN_ID } from "./settings.js";
 export { githubPmRoutes } from "./routes.js";
 export { githubPmTools } from "./tools.js";
+export {
+  normalizeRepoKey,
+  defaultRepoConfig,
+  parseRepoConfigs,
+  parseRepoConfigsFromSettings,
+  serializeRepoConfigs,
+  resolveRepoConfig,
+  upsertRepoConfig,
+  resolveSelectedRepo,
+  SELECTED_REPO_SETTING_ID,
+  REPO_CONFIG_STATE_SETTING_ID,
+  type RepoAutonomyMode,
+  type RepoViewPreferences,
+  type RepoConfig,
+  type RepoConfigMap,
+} from "./repo-config.js";
+export { repoConfigRoutes, getRepoConfig, putRepoConfig, selectRepoConfig } from "./repo-config-routes.js";

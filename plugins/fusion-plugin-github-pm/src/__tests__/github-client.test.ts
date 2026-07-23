@@ -1437,3 +1437,173 @@ describe("GitHubClient.addDiscussionComment (KB-006 parent-linkage invariant)", 
 });
 
 
+
+describe("GitHubClient.getRepositoryId (KB-007)", () => {
+  it("returns the repository node id", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ data: { repository: { id: "R_1" } } })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+    await expect(client.getRepositoryId("acme", "widgets")).resolves.toBe("R_1");
+  });
+
+  it("maps a null repository to not_found", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ data: { repository: null } })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+    await expect(client.getRepositoryId("acme", "ghost")).rejects.toMatchObject({ status: 404, code: "not_found" });
+  });
+});
+
+describe("GitHubClient.createDiscussion (KB-007)", () => {
+  it("resolves the repository node id, then sends it plus categoryId/title/body, and maps the created discussion", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { repository: { id: "R_1" } } }))
+      .mockResolvedValueOnce(jsonResponse({
+        data: { createDiscussion: { discussion: { id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: "New discussion", category: { id: "C1", name: "Q&A" } } } },
+      })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl as unknown as typeof fetch);
+
+    const discussion = await client.createDiscussion("acme", "widgets", { categoryId: "C1", title: "New discussion", body: "hello" });
+
+    expect(discussion).toEqual({ id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: "New discussion", categoryId: "C1", categoryName: "Q&A" });
+
+    const [, secondInit] = fetchImpl.mock.calls[1];
+    const variables = JSON.parse((secondInit as RequestInit).body as string).variables;
+    expect(variables.input).toEqual({ repositoryId: "R_1", categoryId: "C1", title: "New discussion", body: "hello" });
+  });
+
+  it("sends an empty string body when omitted", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { repository: { id: "R_1" } } }))
+      .mockResolvedValueOnce(jsonResponse({
+        data: { createDiscussion: { discussion: { id: "D_9", number: 1, url: "https://github.com/acme/widgets/discussions/1", title: "T", category: { id: "C1", name: "Q&A" } } } },
+      })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl as unknown as typeof fetch);
+
+    await client.createDiscussion("acme", "widgets", { categoryId: "C1", title: "T" });
+
+    const [, secondInit] = fetchImpl.mock.calls[1];
+    const variables = JSON.parse((secondInit as RequestInit).body as string).variables;
+    expect(variables.input.body).toBe("");
+  });
+
+  it("throws a graphql_error when the mutation payload omits the created discussion", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { repository: { id: "R_1" } } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { createDiscussion: { discussion: null } } })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl as unknown as typeof fetch);
+
+    await expect(client.createDiscussion("acme", "widgets", { categoryId: "C1", title: "T" })).rejects.toMatchObject({ code: "graphql_error" });
+  });
+
+  it("maps a 403 on the repository-id probe to auth_error without leaking the token", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ message: "Bad credentials secret-token" }, 403)) as unknown as typeof fetch;
+    const client = new GitHubClient("secret-token", fetchImpl);
+    await expect(client.createDiscussion("acme", "widgets", { categoryId: "C1", title: "T" })).rejects.toMatchObject({ code: "auth_error" });
+    await client.createDiscussion("acme", "widgets", { categoryId: "C1", title: "T" }).catch((error) => {
+      expect(String(error.message)).not.toContain("secret-token");
+    });
+  });
+});
+
+describe("GitHubClient mark/unmark discussion answer (KB-007)", () => {
+  it("markDiscussionCommentAsAnswer sends the exact comment id and maps the refreshed discussion", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      data: { markDiscussionCommentAsAnswer: { discussion: { id: "D_1", isAnswered: true, answer: { id: "DC_1" } } } },
+    })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+
+    const result = await client.markDiscussionCommentAsAnswer("DC_1");
+    expect(result).toEqual({ discussionId: "D_1", isAnswered: true, answerCommentId: "DC_1" });
+
+    const [, init] = fetchImpl.mock.calls[0];
+    expect(JSON.parse((init as RequestInit).body as string).variables.input).toEqual({ id: "DC_1" });
+  });
+
+  it("unmarkDiscussionCommentAsAnswer sends the exact comment id and maps isAnswered:false/answerCommentId:null", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      data: { unmarkDiscussionCommentAsAnswer: { discussion: { id: "D_1", isAnswered: false, answer: null } } },
+    })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+
+    const result = await client.unmarkDiscussionCommentAsAnswer("DC_1");
+    expect(result).toEqual({ discussionId: "D_1", isAnswered: false, answerCommentId: null });
+
+    const [, init] = fetchImpl.mock.calls[0];
+    expect(JSON.parse((init as RequestInit).body as string).variables.input).toEqual({ id: "DC_1" });
+  });
+
+  it("throws a graphql_error when the mark mutation payload omits the discussion", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ data: { markDiscussionCommentAsAnswer: { discussion: null } } })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+    await expect(client.markDiscussionCommentAsAnswer("DC_1")).rejects.toMatchObject({ code: "graphql_error" });
+  });
+
+  it("maps a 403 to auth_error without leaking the token on mark", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ message: "Bad credentials secret-token" }, 403)) as unknown as typeof fetch;
+    const client = new GitHubClient("secret-token", fetchImpl);
+    await expect(client.markDiscussionCommentAsAnswer("DC_1")).rejects.toMatchObject({ code: "auth_error" });
+    await client.markDiscussionCommentAsAnswer("DC_1").catch((error) => {
+      expect(String(error.message)).not.toContain("secret-token");
+    });
+  });
+});
+
+describe("GitHubClient.getDiscussionDetail isAnswered/answerCommentId (KB-007)", () => {
+  it("maps isAnswered and the chosen answer comment id from the detail query", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      data: {
+        repository: {
+          discussion: {
+            id: "D_1",
+            number: 5,
+            title: "Q",
+            url: "https://github.com/acme/widgets/discussions/5",
+            body: "body",
+            upvoteCount: 0,
+            author: { login: "octocat" },
+            createdAt: "2026-01-01T00:00:00Z",
+            answerChosenAt: "2026-01-02T00:00:00Z",
+            isAnswered: true,
+            answer: { id: "DC_1" },
+            category: { name: "Q&A", emoji: "\ud83d\udcac", isAnswerable: true },
+            comments: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "DC_1", body: "answer", upvoteCount: 0, author: { login: "octocat" }, createdAt: "2026-01-01T00:00:00Z", replies: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }] },
+          },
+        },
+      },
+    })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+
+    const detail = await client.getDiscussionDetail("acme", "widgets", 5);
+    expect(detail?.isAnswered).toBe(true);
+    expect(detail?.answerCommentId).toBe("DC_1");
+  });
+
+  it("maps a non-Q&A/unanswered discussion to isAnswered:false and answerCommentId:null", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      data: {
+        repository: {
+          discussion: {
+            id: "D_2",
+            number: 6,
+            title: "Idea",
+            url: "https://github.com/acme/widgets/discussions/6",
+            body: "body",
+            upvoteCount: 0,
+            author: { login: "octocat" },
+            createdAt: "2026-01-01T00:00:00Z",
+            answerChosenAt: null,
+            isAnswered: false,
+            answer: null,
+            category: { name: "Ideas", emoji: "\ud83d\udca1", isAnswerable: false },
+            comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    })) as unknown as typeof fetch;
+    const client = new GitHubClient("token", fetchImpl);
+
+    const detail = await client.getDiscussionDetail("acme", "widgets", 6);
+    expect(detail?.isAnswered).toBe(false);
+    expect(detail?.answerCommentId).toBeNull();
+  });
+});
+

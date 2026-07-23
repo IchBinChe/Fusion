@@ -618,6 +618,16 @@ export interface GitHubDiscussionDetail {
   updatedAt?: string;
   /** Non-null only for a genuinely answered Q&A discussion; null for a non-Q&A discussion or an unanswered one -- the read model must not crash on either null or present. */
   answerChosenAt: string | null;
+  /*
+  FNXC:GithubPmDiscussions 2026-07-25-17:00:
+  KB-007 additive fields feeding the mark/unmark-answer control: `isAnswered` mirrors
+  GitHub's own `Discussion.isAnswered` boolean (derived server-side, not re-derived from
+  `answerChosenAt` client-side), and `answerCommentId` is the chosen answer's DiscussionComment
+  GraphQL node id (null when unanswered) -- the id the mark/unmark-answer control compares
+  each top-level comment's own id against to decide which one shows "Unmark answer".
+  */
+  isAnswered: boolean;
+  answerCommentId: string | null;
   commentCount: number;
   comments: GitHubDiscussionComment[];
   /** Cursor for the NEXT page of top-level comments, or null once the thread is exhausted. */
@@ -650,6 +660,45 @@ export interface GitHubDiscussionCreatedComment {
   createdAt?: string;
   /** GitHub's authoritative echo of the parent id this reply was posted under, or null for a top-level comment -- the parent-linkage round-trip proof callers assert against. */
   replyToId: string | null;
+}
+
+/*
+FNXC:GithubPmDiscussions 2026-07-25-17:05:
+KB-007 create-discussion + mark/unmark-answer types. `CreateDiscussionInput` deliberately
+takes `categoryId` (a `GitHubDiscussionCategory.id`, from KB-005's category read) rather than
+a category name/slug -- GitHub's `createDiscussion` mutation is keyed by the category's
+GraphQL node id. `GitHubCreatedDiscussion` is the authoritative post-mutation object
+(round-trip proof), mapped through its own shape rather than reusing `GitHubDiscussionDetail`
+(a freshly created discussion has no comments/thread yet, so a detail-shaped return would be
+misleadingly empty rather than simply absent). `GitHubDiscussionAnswerResult` is the shared
+return shape for BOTH mark and unmark (their payload shapes are identical: GitHub's refreshed
+`discussion.isAnswered` + chosen `answer.id`), so a caller never has to special-case which
+direction was just called.
+*/
+export interface CreateDiscussionInput {
+  /** A `GitHubDiscussionCategory.id` (GraphQL node id), NOT a category name/slug. */
+  categoryId: string;
+  title: string;
+  /** GitHub's `createDiscussion` mutation requires a non-null body; an omitted body is sent as an empty string. */
+  body?: string;
+}
+
+export interface GitHubCreatedDiscussion {
+  /** GraphQL node id of the newly created discussion. */
+  id: string;
+  number: number;
+  url: string;
+  title: string;
+  categoryId: string;
+  categoryName: string | null;
+}
+
+export interface GitHubDiscussionAnswerResult {
+  /** The parent discussion's GraphQL node id (GitHub's `Discussion.id`), echoed back so callers can reconcile against an already-loaded detail view without a second fetch. */
+  discussionId: string;
+  isAnswered: boolean;
+  /** The chosen answer DiscussionComment's node id, or null once no comment is marked as the answer. */
+  answerCommentId: string | null;
 }
 
 /**
@@ -1343,6 +1392,91 @@ export class GitHubClient {
   }
 
   /**
+   * FNXC:GithubPmDiscussions 2026-07-25-17:10:
+   * KB-007: repository GraphQL node-id read, `repository(owner,name){ id }`. GitHub's
+   * `createDiscussion` mutation requires the repository's node id (not `owner/name`), and no
+   * existing read exposes it (`getRepositoryFeatures` deliberately does NOT select `id` and
+   * must not be changed here). Kept as its OWN cheap, separate probe rather than folded into
+   * `listDiscussionCategories` -- that method's return type is an array of categories and
+   * changing its shape would be a breaking change to KB-005's already-tested contract; the
+   * create-discussion route instead calls this method once alongside a category id already in
+   * hand (from the categories fetch the UI already made), so no redundant probe is added. A
+   * null `repository` maps to `not_found`, mirroring `getRepositoryFeatures`'s exact contract.
+   */
+  async getRepositoryId(owner: string, repo: string): Promise<string> {
+    const data = await this.graphql<{ repository?: { id?: string } | null }>(GITHUB_REPOSITORY_ID_QUERY, { owner, repo });
+    const id = data.repository?.id;
+    if (!id) {
+      throw new GitHubApiError(404, `Repository ${owner}/${repo} was not found or is not accessible with the current token.`, "not_found");
+    }
+    return id;
+  }
+
+  /**
+   * FNXC:GithubPmDiscussions 2026-07-25-17:15:
+   * KB-007: `createDiscussion` mutation -- resolves the repository's node id via
+   * `getRepositoryId` above, then creates a new discussion in the given category. Returns
+   * GitHub's authoritative created discussion (the round-trip proof: the discussion lands in
+   * the CHOSEN category, per the acceptance criteria) rather than a synthesized shape.
+   */
+  async createDiscussion(owner: string, repo: string, input: CreateDiscussionInput): Promise<GitHubCreatedDiscussion> {
+    const repositoryId = await this.getRepositoryId(owner, repo);
+    const data = await this.graphql<{
+      createDiscussion?: { discussion?: { id: string; number: number; url: string; title: string; category?: { id?: string; name?: string } | null } | null } | null;
+    }>(GITHUB_CREATE_DISCUSSION_MUTATION, {
+      input: { repositoryId, categoryId: input.categoryId, title: input.title, body: input.body ?? "" },
+    });
+    const discussion = data.createDiscussion?.discussion;
+    if (!discussion) {
+      throw new GitHubApiError(502, "GitHub did not return the created discussion.", "graphql_error");
+    }
+    return {
+      id: discussion.id,
+      number: discussion.number,
+      url: discussion.url,
+      title: discussion.title,
+      categoryId: discussion.category?.id ?? input.categoryId,
+      categoryName: discussion.category?.name ?? null,
+    };
+  }
+
+  /**
+   * FNXC:GithubPmDiscussions 2026-07-25-17:20:
+   * KB-007: `markDiscussionCommentAsAnswer` mutation -- takes a DiscussionComment node id
+   * (only a TOP-LEVEL comment may be the answer; the UI never sends a reply's id here). The
+   * payload returns the PARENT discussion directly (not nested under the comment), which this
+   * method maps to the shared `GitHubDiscussionAnswerResult` shape -- GitHub's refreshed
+   * `isAnswered` + chosen `answer.id`, never a client-fabricated optimistic value.
+   */
+  async markDiscussionCommentAsAnswer(commentId: string): Promise<GitHubDiscussionAnswerResult> {
+    const data = await this.graphql<{
+      markDiscussionCommentAsAnswer?: { discussion?: { id: string; isAnswered?: boolean; answer?: { id?: string } | null } | null } | null;
+    }>(GITHUB_MARK_DISCUSSION_ANSWER_MUTATION, { input: { id: commentId } });
+    const discussion = data.markDiscussionCommentAsAnswer?.discussion;
+    if (!discussion) {
+      throw new GitHubApiError(502, "GitHub did not return the discussion after marking the answer.", "graphql_error");
+    }
+    return { discussionId: discussion.id, isAnswered: discussion.isAnswered === true, answerCommentId: discussion.answer?.id ?? null };
+  }
+
+  /**
+   * FNXC:GithubPmDiscussions 2026-07-25-17:20:
+   * KB-007: `unmarkDiscussionCommentAsAnswer` mutation -- the inverse of
+   * `markDiscussionCommentAsAnswer` above, same payload shape (refreshed parent discussion),
+   * same shared return type.
+   */
+  async unmarkDiscussionCommentAsAnswer(commentId: string): Promise<GitHubDiscussionAnswerResult> {
+    const data = await this.graphql<{
+      unmarkDiscussionCommentAsAnswer?: { discussion?: { id: string; isAnswered?: boolean; answer?: { id?: string } | null } | null } | null;
+    }>(GITHUB_UNMARK_DISCUSSION_ANSWER_MUTATION, { input: { id: commentId } });
+    const discussion = data.unmarkDiscussionCommentAsAnswer?.discussion;
+    if (!discussion) {
+      throw new GitHubApiError(502, "GitHub did not return the discussion after unmarking the answer.", "graphql_error");
+    }
+    return { discussionId: discussion.id, isAnswered: discussion.isAnswered === true, answerCommentId: discussion.answer?.id ?? null };
+  }
+
+  /**
    * FNXC:GitHubPmClient 2026-07-24-01:00:
    * FUSI-013: fetch a single issue's full detail. Rejects a pull_request-shaped payload
    * (GitHub's issues REST endpoint also serves PRs by number) with a not_found-style error
@@ -1892,6 +2026,8 @@ const GITHUB_DISCUSSION_DETAIL_QUERY = `query FusionGitHubPmDiscussionDetail($ow
       createdAt
       updatedAt
       answerChosenAt
+      isAnswered
+      answer { id }
       category { name emoji isAnswerable }
       comments(first: $first) {
         totalCount
@@ -1957,6 +2093,56 @@ const GITHUB_ADD_DISCUSSION_COMMENT_MUTATION = `mutation FusionGitHubPmAddDiscus
   }
 }`;
 
+/*
+FNXC:GithubPmDiscussions 2026-07-25-17:25:
+KB-007 query/mutation constants, placed with the other discussion constants per this file's
+convention. `GITHUB_REPOSITORY_ID_QUERY` is deliberately its OWN minimal query (not merged
+into `GITHUB_REPOSITORY_FEATURES_QUERY`, which stays unchanged) so a create-discussion call
+never fetches feature flags it doesn't need. `GITHUB_CREATE_DISCUSSION_MUTATION` selects
+`category { id name }` on the returned discussion so the created object round-trips BOTH the
+category id (identity) and name (display) in one response. The mark/unmark mutations select
+the SAME refreshed-discussion shape (`id isAnswered answer { id }`) so `mapDiscussionAnswer
+Result` (implicit inline mapping in the two client methods) is byte-identical for both
+directions.
+*/
+const GITHUB_REPOSITORY_ID_QUERY = `query FusionGitHubPmRepositoryId($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+    id
+  }
+}`;
+
+const GITHUB_CREATE_DISCUSSION_MUTATION = `mutation FusionGitHubPmCreateDiscussion($input: CreateDiscussionInput!) {
+  createDiscussion(input: $input) {
+    discussion {
+      id
+      number
+      url
+      title
+      category { id name }
+    }
+  }
+}`;
+
+const GITHUB_MARK_DISCUSSION_ANSWER_MUTATION = `mutation FusionGitHubPmMarkDiscussionAnswer($input: MarkDiscussionCommentAsAnswerInput!) {
+  markDiscussionCommentAsAnswer(input: $input) {
+    discussion {
+      id
+      isAnswered
+      answer { id }
+    }
+  }
+}`;
+
+const GITHUB_UNMARK_DISCUSSION_ANSWER_MUTATION = `mutation FusionGitHubPmUnmarkDiscussionAnswer($input: UnmarkDiscussionCommentAsAnswerInput!) {
+  unmarkDiscussionCommentAsAnswer(input: $input) {
+    discussion {
+      id
+      isAnswered
+      answer { id }
+    }
+  }
+}`;
+
 interface GitHubRestDiscussionUserNode {
   login?: string;
   avatarUrl?: string;
@@ -1988,6 +2174,8 @@ interface GitHubRestDiscussionDetailNode {
   createdAt?: string;
   updatedAt?: string;
   answerChosenAt?: string | null;
+  isAnswered?: boolean;
+  answer?: { id?: string } | null;
   category?: { name?: string; emoji?: string; isAnswerable?: boolean } | null;
   comments?: {
     totalCount?: number;
@@ -2049,6 +2237,8 @@ function mapDiscussionDetailNode(node: GitHubRestDiscussionDetailNode): GitHubDi
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     answerChosenAt: node.answerChosenAt ?? null,
+    isAnswered: node.isAnswered === true,
+    answerCommentId: node.answer?.id ?? null,
     commentCount: typeof commentsConnection?.totalCount === "number" ? commentsConnection.totalCount : comments.length,
     comments,
     commentsNextCursor: commentsConnection?.pageInfo?.hasNextPage === true ? commentsConnection?.pageInfo?.endCursor ?? null : null,

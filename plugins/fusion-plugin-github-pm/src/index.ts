@@ -17,12 +17,14 @@ const dashboardViews = [
 ];
 
 /*
-FNXC:GithubPm 2026-07-24-00:00:
+FNXC:GithubPm 2026-07-24-09:15:
 Build order step 1: plugin scaffold only. Every GitHub PM surface (issues,
 discussions, Projects v2, labels/milestones) is first-class scope per the
 project spec -- no column gets deep-linked to github.com. This entry exposes
-only plugin-owned settings/routes/tools/dashboard-view metadata; auth
-resolution (step 2) and the GitHub API client (step 3) are not wired in yet.
+plugin-owned settings/routes/tools/dashboard-view metadata plus, as of step 2,
+`resolveGitHubAuth` (src/auth.ts) for layered token resolution + scope
+diagnostics. Routes/tools do not call it yet -- the GitHub API client (step 3)
+is what wires auth into an actual request path.
 */
 const plugin: FusionPlugin = definePlugin({
   manifest: {
@@ -45,3 +47,5 @@ export default plugin;
 export { githubPmSettingsSchema, resolveGithubPmSettings, hasPatOverride, GITHUB_PM_PLUGIN_ID } from "./settings.js";
 export { githubPmRoutes } from "./routes.js";
 export { githubPmTools } from "./tools.js";
+export { resolveGitHubAuth } from "./auth.js";
+export type { GithubAuthResolution, GithubAuthSource, GithubAuthDeps, CommandRunner, CommandResult } from "./auth.js";

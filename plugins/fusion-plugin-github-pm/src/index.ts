@@ -178,6 +178,9 @@ export {
   type RepoConfigMap,
 } from "./repo-config.js";
 export { repoConfigRoutes, getRepoConfig, putRepoConfig, selectRepoConfig } from "./repo-config-routes.js";
+export { resolveRepoCapabilities } from "./repo-capabilities.js";
+export type { RepoCapabilities, RepoCapabilityTabId, TabCapability, TabCapabilityReason, ResolveRepoCapabilitiesOptions } from "./repo-capabilities.js";
+export { repoCapabilitiesRoutes, getRepoCapabilities } from "./repo-capabilities-routes.js";
 export { issueRoutes, getIssueDetail, getIssueComments } from "./issue-routes.js";
 export { issuesRoutes, getIssuesList, getIssuesFilterOptions } from "./issues-routes.js";
 export { subscribeIssuesChanged, notifyIssuesChanged, type IssueMutationKind, type IssuesChangedDetail } from "./issues-events.js";

@@ -228,9 +228,12 @@ function GitHubPmTabPanelBody({
   issues/labels/milestones already filled by earlier tasks) keep their existing body,
   `TAB_PLACEHOLDER_COPY` stays intact (including its now-unused `discussions` entry, left in
   place for symmetry/rollback rather than deleted), and the tablist/repo-context header/status
-  badge/AuthDiagnosticsPanel are untouched. `DiscussionsPanel` is READ-ONLY (no write route,
-  no `confirmWrites` prop) and renders inside the SAME `github-pm-view__panel card` tabpanel
-  div -- no second card wrapper.
+  badge/AuthDiagnosticsPanel are untouched. `DiscussionsPanel` renders inside the SAME
+  `github-pm-view__panel card` tabpanel div -- no second card wrapper.
+
+  FNXC:GithubPmDiscussions 2026-07-25-18:00:
+  KB-007 adds `DiscussionsPanel`'s ONE write surface (the create-discussion form), so it now
+  also receives `confirmWrites` exactly like every other write-capable panel in this view.
   */
   /*
   FNXC:GithubPmDiscussions 2026-07-25-15:30:
@@ -255,7 +258,7 @@ function GitHubPmTabPanelBody({
         />
       );
     }
-    return <DiscussionsPanel repo={repo} context={context} onSelectDiscussion={onSelectDiscussion} />;
+    return <DiscussionsPanel repo={repo} context={context} onSelectDiscussion={onSelectDiscussion} confirmWrites={confirmWrites} />;
   }
   return <TabPlaceholderPanel tabId={tabId} />;
 }

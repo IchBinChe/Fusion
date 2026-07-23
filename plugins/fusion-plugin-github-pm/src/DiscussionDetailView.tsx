@@ -73,6 +73,15 @@ interface DiscussionDetail {
   createdAt?: string;
   updatedAt?: string;
   answerChosenAt: string | null;
+  /*
+  FNXC:GithubPmDiscussions 2026-07-25-18:15:
+  KB-007 additive fields feeding the mark/unmark-answer control: `isAnswered` (GitHub's own
+  refreshed boolean) and `answerCommentId` (the chosen answer's DiscussionComment node id, or
+  null). Defaulted defensively (`?? false`/`?? null`) wherever read from the fetch response so
+  an older/partial payload never crashes the render.
+  */
+  isAnswered: boolean;
+  answerCommentId: string | null;
   commentCount: number;
   comments: DiscussionComment[];
   commentsNextCursor: string | null;
@@ -110,6 +119,12 @@ interface DiscussionCommentPostResponse {
     createdAt?: string;
     replyToId: string | null;
   };
+}
+
+interface DiscussionAnswerResponse {
+  ok?: boolean;
+  error?: string;
+  discussion?: { discussionId: string; isAnswered: boolean; answerCommentId: string | null };
 }
 
 type ViewState = "loading" | "ready" | "error";
@@ -153,6 +168,22 @@ async function postDiscussionCommentRequest(
       discussionId: input.discussionId,
       body: input.body,
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),
+      ...(input.confirmed ? { confirmed: true } : {}),
+    }),
+  });
+}
+
+async function postDiscussionAnswerRequest(
+  context: PluginDashboardViewContext | undefined,
+  input: { repo: string; commentId: string; unmark?: boolean; confirmed: boolean },
+): Promise<DiscussionAnswerResponse> {
+  return fetchJson<DiscussionAnswerResponse>(`${PLUGIN_BASE}/discussions/answer${projectQuery(context)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      repo: input.repo,
+      commentId: input.commentId,
+      ...(input.unmark ? { unmark: true } : {}),
       ...(input.confirmed ? { confirmed: true } : {}),
     }),
   });
@@ -210,14 +241,18 @@ export function DiscussionDetailView({ context, repo, discussionNumber, confirmW
   const [replyPending, setReplyPending] = useState(false);
   const [replyError, setReplyError] = useState<string>();
 
+  const [markPendingFor, setMarkPendingFor] = useState<string | null>(null);
+  const [markError, setMarkError] = useState<string>();
+
   const load = useCallback(async () => {
     setState("loading");
     setErrorMessage(undefined);
     try {
       const result = await loadDiscussionDetail(context, repo, discussionNumber);
-      setDiscussion(result.discussion ?? null);
-      setComments(result.discussion?.comments ?? []);
-      setCommentsNextCursor(result.discussion?.commentsNextCursor ?? null);
+      const loaded = result.discussion;
+      setDiscussion(loaded ? { ...loaded, isAnswered: loaded.isAnswered ?? false, answerCommentId: loaded.answerCommentId ?? null } : null);
+      setComments(loaded?.comments ?? []);
+      setCommentsNextCursor(loaded?.commentsNextCursor ?? null);
       setState("ready");
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to load the discussion.");
@@ -324,6 +359,39 @@ export function DiscussionDetailView({ context, repo, discussionNumber, confirmW
     }
   }, [context, repo, discussion, replyBody, gateWrites, confirm]);
 
+  /*
+  FNXC:GithubPmDiscussions 2026-07-25-18:20:
+  KB-007's mark/unmark-answer handler. Gated identically to every other write here (confirm
+  dialog when `gateWrites` is on, `confirmed:true` forwarded), and reflects GitHub's
+  AUTHORITATIVE refreshed `isAnswered`/`answerCommentId` from the response -- never a
+  client-fabricated optimistic toggle. Only ever invoked for a TOP-LEVEL comment id (the
+  render below never wires this onto a reply).
+  */
+  const handleMarkAnswer = useCallback(async (commentId: string, unmark: boolean) => {
+    if (!discussion) return;
+    if (gateWrites) {
+      const proceed = await confirm({
+        title: unmark ? "Unmark answer?" : "Mark as answer?",
+        message: unmark ? "Unmark this comment as the accepted answer?" : "Mark this comment as the accepted answer?",
+        confirmLabel: unmark ? "Unmark answer" : "Mark as answer",
+        cancelLabel: "Cancel",
+      });
+      if (!proceed) return;
+    }
+    setMarkPendingFor(commentId);
+    setMarkError(undefined);
+    try {
+      const result = await postDiscussionAnswerRequest(context, { repo, commentId, unmark, confirmed: gateWrites });
+      if (!result.discussion) throw new Error("Mark/unmark answer failed unexpectedly.");
+      const refreshed = result.discussion;
+      setDiscussion((prev) => (prev ? { ...prev, isAnswered: refreshed.isAnswered, answerCommentId: refreshed.answerCommentId } : prev));
+    } catch (error) {
+      setMarkError(error instanceof Error ? error.message : "Failed to change the discussion answer.");
+    } finally {
+      setMarkPendingFor(null);
+    }
+  }, [context, repo, discussion, gateWrites, confirm]);
+
   if (state === "loading") {
     return (
       <div className="discussion-detail discussion-detail--loading" role="status" data-testid="discussion-detail-loading">
@@ -397,6 +465,12 @@ export function DiscussionDetailView({ context, repo, discussionNumber, confirmW
           Comments ({discussion.commentCount})
         </h3>
 
+        {markError ? (
+          <p className="discussion-detail__warning" role="alert" aria-live="assertive" data-testid="discussion-detail-mark-answer-error">
+            <AlertTriangle aria-hidden="true" /> {markError}
+          </p>
+        ) : null}
+
         {comments.length > 0 ? (
           <ul className="discussion-detail__comment-list">
             {comments.map((comment) => (
@@ -411,6 +485,30 @@ export function DiscussionDetailView({ context, repo, discussionNumber, confirmW
                 <div className="discussion-detail__comment-body markdown-body">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{comment.bodyMarkdown || "_No content._"}</ReactMarkdown>
                 </div>
+
+                {/*
+                FNXC:GithubPmDiscussions 2026-07-25-18:25:
+                KB-007's mark/unmark-answer control: rendered ONLY on TOP-LEVEL comments
+                (never a reply -- GitHub only allows a top-level comment to be the answer),
+                and ONLY when `discussion.isAnswerable === true` (a non-answerable category
+                renders NO control at all, on any comment). The currently-chosen answer shows
+                "Unmark answer" plus an answered chip; every other top-level comment shows
+                "Mark as answer".
+                */}
+                {discussion.isAnswerable ? (
+                  <div className="discussion-detail__answer-control-row">
+                    <button
+                      type="button"
+                      className={`btn discussion-detail__mark-answer${discussion.answerCommentId === comment.id ? " discussion-detail__mark-answer--answered" : ""}`}
+                      onClick={() => handleMarkAnswer(comment.id, discussion.answerCommentId === comment.id)}
+                      disabled={markPendingFor === comment.id}
+                      data-testid={`discussion-detail-mark-answer-${comment.id}`}
+                    >
+                      {markPendingFor === comment.id ? <Loader2 aria-hidden="true" className="discussion-detail__spinner" /> : <CheckCircle2 aria-hidden="true" />}
+                      {markPendingFor === comment.id ? "Working\u2026" : discussion.answerCommentId === comment.id ? "Unmark answer" : "Mark as answer"}
+                    </button>
+                  </div>
+                ) : null}
 
                 {comment.replies.length > 0 ? (
                   <ul className="discussion-detail__reply-list" data-testid={`discussion-detail-replies-${comment.id}`}>

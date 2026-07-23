@@ -4,6 +4,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { DiscussionsPanel } from "../DiscussionsPanel.js";
 import { GitHubPmView } from "../GitHubPmView.js";
 
+/*
+FNXC:GithubPmDiscussions 2026-07-25-18:05:
+KB-007's "DiscussionsPanel create-discussion form" describe block mocks useConfirm exactly
+like IssueWritePanel.test.tsx, so the confirm dialog's resolution is deterministic without the
+real ConfirmDialogProvider/portal.
+*/
+const mockConfirm = vi.fn<(options: unknown) => Promise<boolean>>();
+vi.mock("@fusion/dashboard/app/hooks/useConfirm", () => ({
+  useConfirm: () => ({ confirm: mockConfirm }),
+}));
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
@@ -29,14 +40,18 @@ function discussionRow(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
-function mockFetch(handlers: { categories?: unknown; list?: (url: URL) => unknown }) {
-  return vi.fn(async (input: RequestInfo | URL) => {
+function mockFetch(handlers: { categories?: unknown; list?: (url: URL) => unknown; create?: (body: Record<string, unknown>) => unknown }) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     if (url.pathname.endsWith("/discussions/categories")) {
       return jsonResponse(handlers.categories ?? { ok: true, repo: "acme/widgets", categories: CATEGORIES });
     }
     if (url.pathname.endsWith("/discussions/list")) {
       return jsonResponse(handlers.list ? handlers.list(url) : { ok: true, repo: "acme/widgets", items: [discussionRow()], query: "repo:acme/widgets sort:updated" });
+    }
+    if (url.pathname.endsWith("/discussions/create")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return jsonResponse(handlers.create ? handlers.create(body) : { ok: true, repo: "acme/widgets", discussion: { id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: body.title, categoryId: body.categoryId, categoryName: "Q&A" } });
     }
     return jsonResponse({ ok: false, error: "unexpected route" }, 404);
   });
@@ -247,5 +262,108 @@ describe("DiscussionsPanel gating (KB-005, reuses FUSI-009's existing tab gating
     await waitFor(() => expect(screen.getByTestId("tab-capability-notice")).toBeInTheDocument());
     expect(screen.queryByTestId("discussions-panel")).not.toBeInTheDocument();
     expect(screen.getByText(/Discussions are not enabled for this repository\./i)).toBeInTheDocument();
+  });
+});
+
+/*
+FNXC:GithubPmDiscussions 2026-07-25-18:10:
+KB-007 create-discussion form tests: lists categories (emoji+name), submits the selected
+categoryId (not the name), zero-category disables submit with a hint, a successful create
+refreshes the list, and the confirm-writes path sends confirmed:true.
+*/
+describe("DiscussionsPanel create-discussion form (KB-007)", () => {
+  beforeEach(() => {
+    mockConfirm.mockReset();
+    mockConfirm.mockResolvedValue(true);
+  });
+
+  it("lists categories (emoji+name) in the create form's category select", async () => {
+    vi.stubGlobal("fetch", mockFetch({}));
+    render(<DiscussionsPanel repo="acme/widgets" confirmWrites={false} />);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    await waitFor(() => expect(screen.getByTestId("discussions-panel-list")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("discussions-panel-new-discussion-toggle"));
+    const select = screen.getByTestId("discussions-panel-create-category") as HTMLSelectElement;
+    const optionTexts = Array.from(select.options).map((option) => option.text);
+    expect(optionTexts).toEqual(["\u2753 Q&A", "\ud83d\udca1 Ideas"]);
+  });
+
+  it("disables submit and shows a hint when the repo has zero discussion categories", async () => {
+    vi.stubGlobal("fetch", mockFetch({ categories: { ok: true, repo: "acme/widgets", categories: [] } }));
+    render(<DiscussionsPanel repo="acme/widgets" confirmWrites={false} />);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    await waitFor(() => expect(screen.getByTestId("discussions-panel-categories-empty")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("discussions-panel-new-discussion-toggle"));
+    expect(screen.getByTestId("discussions-panel-create-no-categories")).toBeInTheDocument();
+    expect(screen.getByTestId("discussions-panel-create-submit")).toBeDisabled();
+  });
+
+  it("submits the selected categoryId (not the category name) and refreshes the list on success (confirmWrites off)", async () => {
+    const createSpy = vi.fn((body: Record<string, unknown>) => ({
+      ok: true,
+      repo: "acme/widgets",
+      discussion: { id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: body.title, categoryId: body.categoryId, categoryName: "Ideas" },
+    }));
+    let listCallCount = 0;
+    const fetchImpl = mockFetch({
+      list: () => {
+        listCallCount += 1;
+        return { ok: true, repo: "acme/widgets", items: listCallCount > 1 ? [discussionRow({ number: 42, title: "New discussion" }), discussionRow()] : [discussionRow()], query: null };
+      },
+      create: createSpy,
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<DiscussionsPanel repo="acme/widgets" confirmWrites={false} />);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    await waitFor(() => expect(screen.getByTestId("discussions-panel-list")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("discussions-panel-new-discussion-toggle"));
+    fireEvent.change(screen.getByTestId("discussions-panel-create-category"), { target: { value: "C2" } });
+    fireEvent.change(screen.getByTestId("discussions-panel-create-title"), { target: { value: "New discussion" } });
+    fireEvent.click(screen.getByTestId("discussions-panel-create-submit"));
+
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0][0]).toMatchObject({ categoryId: "C2", title: "New discussion" });
+    expect(mockConfirm).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(screen.getByTestId("discussion-row-42")).toBeInTheDocument());
+  });
+
+  it("shows a confirm dialog and sends confirmed:true when confirmWrites is on", async () => {
+    const createSpy = vi.fn((body: Record<string, unknown>) => ({
+      ok: true,
+      repo: "acme/widgets",
+      discussion: { id: "D_9", number: 42, url: "https://github.com/acme/widgets/discussions/42", title: body.title, categoryId: body.categoryId, categoryName: "Q&A" },
+    }));
+    vi.stubGlobal("fetch", mockFetch({ create: createSpy }));
+    render(<DiscussionsPanel repo="acme/widgets" confirmWrites />);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    await waitFor(() => expect(screen.getByTestId("discussions-panel-list")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("discussions-panel-new-discussion-toggle"));
+    fireEvent.change(screen.getByTestId("discussions-panel-create-title"), { target: { value: "New discussion" } });
+    fireEvent.click(screen.getByTestId("discussions-panel-create-submit"));
+
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0][0]).toMatchObject({ confirmed: true });
+  });
+
+  it("cancel on the confirm dialog performs zero create calls", async () => {
+    mockConfirm.mockResolvedValueOnce(false);
+    const createSpy = vi.fn(() => ({ ok: true, repo: "acme/widgets", discussion: { id: "D_9", number: 42, url: "x", title: "New discussion", categoryId: "C1", categoryName: "Q&A" } }));
+    vi.stubGlobal("fetch", mockFetch({ create: createSpy }));
+    render(<DiscussionsPanel repo="acme/widgets" confirmWrites />);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    await waitFor(() => expect(screen.getByTestId("discussions-panel-list")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("discussions-panel-new-discussion-toggle"));
+    fireEvent.change(screen.getByTestId("discussions-panel-create-title"), { target: { value: "New discussion" } });
+    fireEvent.click(screen.getByTestId("discussions-panel-create-submit"));
+
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    expect(createSpy).not.toHaveBeenCalled();
   });
 });

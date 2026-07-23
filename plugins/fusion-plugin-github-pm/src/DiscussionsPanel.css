@@ -13,6 +13,47 @@ mobile instead of squeezing into an unreadable sidebar.
   gap: var(--space-lg);
 }
 
+/*
+FNXC:GithubPmDiscussions 2026-07-25-17:55:
+KB-007 create-discussion form CSS. Tokens only, reusing the shared `.discussions-panel__field`
+class and `.btn`/`.btn-primary` conventions (same as IssueWritePanel.css's create form). The
+form stacks its fields at all widths (no separate mobile override needed beyond the existing
+48rem breakpoint's field width, already 100% via block-level labels).
+*/
+.discussions-panel__create-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.discussions-panel__new-discussion-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.discussions-panel__create-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  border: var(--border-width) solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+  max-width: 32rem;
+}
+
+.discussions-panel__create-form input[type="text"],
+.discussions-panel__create-form textarea,
+.discussions-panel__create-form select {
+  border: var(--border-width) solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
 .discussions-panel__empty-state {
   margin: 0;
   color: var(--text-muted);
@@ -247,6 +288,10 @@ mobile instead of squeezing into an unreadable sidebar.
 }
 
 @media (max-width: 48rem) {
+  .discussions-panel__create-form {
+    max-width: none;
+  }
+
   .discussions-panel__layout {
     flex-direction: column;
   }

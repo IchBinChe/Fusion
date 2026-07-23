@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, HelpCircle, Loader2, MessageCircle, Search, ThumbsUp } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, HelpCircle, Loader2, MessageCircle, PlusCircle, Search, ThumbsUp } from "lucide-react";
 import type { PluginDashboardViewContext } from "@fusion/dashboard/app/plugins/types";
+import { useConfirm } from "@fusion/dashboard/app/hooks/useConfirm";
 import "./DiscussionsPanel.css";
 
 /*
@@ -27,6 +28,15 @@ Q&A-ONLY ANSWERED-FILTER CONTRACT (acceptance-critical): the answered/unanswered
 renders ONLY when the currently selected category's `isAnswerable === true`. It is absent for
 "All categories" and for any non-answerable category -- never merely disabled, never shown
 then hidden after a flash.
+
+FNXC:GithubPmDiscussions 2026-07-25-17:50:
+KB-007 adds the panel's ONE create-discussion WRITE surface: a "New discussion" toggle reveals
+a form (category `<select>` populated from the SAME category fetch the rail already loaded --
+no second categories round-trip -- plus title/body), gated by `confirmWrites` exactly like
+IssueWritePanel's create form (`useConfirm` dialog when the gate is ON, `confirmed:true` sent
+in the request body). A repo with ZERO discussion categories disables the submit and shows a
+hint instead of an orphaned/empty select shell. On success the discussion list refreshes via
+`loadList()` so the newly created discussion appears without a full remount.
 */
 
 const PLUGIN_BASE = "/api/plugins/fusion-plugin-github-pm";
@@ -69,6 +79,31 @@ interface DiscussionsListResponse {
   repo?: string | null;
   items?: DiscussionRow[];
   query?: string | null;
+}
+
+interface CreateDiscussionResponse {
+  ok?: boolean;
+  error?: string;
+  discussion?: { id: string; number: number; url: string; title: string; categoryId: string; categoryName: string | null };
+}
+
+async function postCreateDiscussion(
+  context: PluginDashboardViewContext | undefined,
+  repo: string,
+  input: { categoryId: string; title: string; body?: string },
+  confirmed: boolean,
+): Promise<CreateDiscussionResponse> {
+  const params = projectQuery(context);
+  const res = await fetch(`${PLUGIN_BASE}/discussions/create?${params.toString()}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo, ...input, ...(confirmed ? { confirmed: true } : {}) }),
+  });
+  const json = (await res.json().catch(() => ({}))) as CreateDiscussionResponse;
+  if (!res.ok || json.ok === false) {
+    throw new Error(json.error ?? `Discussion create request failed with status ${res.status}.`);
+  }
+  return json;
 }
 
 type SortMode = "activity" | "newest";
@@ -151,7 +186,17 @@ that invokes the callback with the discussion's number (driving DiscussionDetail
 selection in GitHubPmView.tsx) instead of an external GitHub link; when omitted, the row
 title stays an external link, same fallback shape IssuesPanel uses.
 */
-export function DiscussionsPanel({ repo, context, onSelectDiscussion }: { repo: string | null; context?: PluginDashboardViewContext; onSelectDiscussion?: (discussionNumber: number) => void }) {
+export function DiscussionsPanel({ repo, context, onSelectDiscussion, confirmWrites }: { repo: string | null; context?: PluginDashboardViewContext; onSelectDiscussion?: (discussionNumber: number) => void; confirmWrites?: boolean }) {
+  const gateWrites = confirmWrites !== false;
+  const { confirm } = useConfirm();
+
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [createCategoryId, setCreateCategoryId] = useState("");
+  const [createTitle, setCreateTitle] = useState("");
+  const [createBody, setCreateBody] = useState("");
+  const [createPending, setCreatePending] = useState(false);
+  const [createError, setCreateError] = useState<string>();
+
   const [categories, setCategories] = useState<DiscussionCategoryRow[]>([]);
   const [categoriesState, setCategoriesState] = useState<PanelDataState>("loading");
   const [categoriesError, setCategoriesError] = useState<string>();
@@ -221,6 +266,15 @@ export function DiscussionsPanel({ repo, context, onSelectDiscussion }: { repo: 
     if (!answeredFilterAvailable && answered) setAnswered("");
   }, [answeredFilterAvailable, answered]);
 
+  // Default the create-form category select to the first available category once categories load.
+  useEffect(() => {
+    if (categories.length === 0) {
+      setCreateCategoryId("");
+      return;
+    }
+    setCreateCategoryId((prev) => (categories.some((category) => category.id === prev) ? prev : categories[0].id));
+  }, [categories]);
+
   const loadList = useCallback(() => {
     if (!repo) {
       setItems([]);
@@ -250,6 +304,34 @@ export function DiscussionsPanel({ repo, context, onSelectDiscussion }: { repo: 
     return cleanup;
   }, [loadList]);
 
+  const handleCreate = useCallback(async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!repo || !createCategoryId || !createTitle.trim()) return;
+    const categoryRow = categories.find((category) => category.id === createCategoryId);
+    if (gateWrites) {
+      const proceed = await confirm({
+        title: "Create discussion?",
+        message: `Create a new discussion "${createTitle.trim()}" in "${categoryRow?.name ?? createCategoryId}" on ${repo}?`,
+        confirmLabel: "Create discussion",
+        cancelLabel: "Cancel",
+      });
+      if (!proceed) return;
+    }
+    setCreatePending(true);
+    setCreateError(undefined);
+    try {
+      await postCreateDiscussion(context, repo, { categoryId: createCategoryId, title: createTitle.trim(), body: createBody.trim() || undefined }, gateWrites);
+      setCreateTitle("");
+      setCreateBody("");
+      setShowCreateForm(false);
+      loadList();
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : "Failed to create the discussion.");
+    } finally {
+      setCreatePending(false);
+    }
+  }, [context, repo, createCategoryId, createTitle, createBody, categories, gateWrites, confirm, loadList]);
+
   if (!repo) {
     return (
       <div className="discussions-panel" data-testid="discussions-panel">
@@ -262,6 +344,73 @@ export function DiscussionsPanel({ repo, context, onSelectDiscussion }: { repo: 
 
   return (
     <div className="discussions-panel" data-testid="discussions-panel">
+      <div className="discussions-panel__create-section">
+        <button
+          type="button"
+          className="btn discussions-panel__new-discussion-toggle"
+          onClick={() => setShowCreateForm((prev) => !prev)}
+          data-testid="discussions-panel-new-discussion-toggle"
+        >
+          <PlusCircle aria-hidden="true" /> New discussion
+        </button>
+        {showCreateForm ? (
+          <form onSubmit={handleCreate} className="discussions-panel__create-form" data-testid="discussions-panel-create-form">
+            <label className="discussions-panel__field">
+              <span className="discussions-panel__field-label">Category</span>
+              <select
+                value={createCategoryId}
+                onChange={(event) => setCreateCategoryId(event.target.value)}
+                disabled={createPending || categories.length === 0}
+                data-testid="discussions-panel-create-category"
+              >
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.emoji ? `${category.emoji} ` : ""}{category.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {categories.length === 0 ? (
+              <p className="discussions-panel__empty-state" data-testid="discussions-panel-create-no-categories">
+                This repository has no discussion categories to create into.
+              </p>
+            ) : null}
+            <label className="discussions-panel__field">
+              <span className="discussions-panel__field-label">Title</span>
+              <input
+                type="text"
+                value={createTitle}
+                onChange={(event) => setCreateTitle(event.target.value)}
+                disabled={createPending}
+                data-testid="discussions-panel-create-title"
+              />
+            </label>
+            <label className="discussions-panel__field">
+              <span className="discussions-panel__field-label">Body</span>
+              <textarea
+                value={createBody}
+                onChange={(event) => setCreateBody(event.target.value)}
+                disabled={createPending}
+                data-testid="discussions-panel-create-body"
+              />
+            </label>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={createPending || !createCategoryId || !createTitle.trim() || categories.length === 0}
+              data-testid="discussions-panel-create-submit"
+            >
+              {createPending ? <Loader2 aria-hidden="true" className="discussions-panel__spinner" /> : <PlusCircle aria-hidden="true" />}
+              {createPending ? "Creating…" : "Create discussion"}
+            </button>
+            {createError ? (
+              <p className="discussions-panel__status discussions-panel__status--error" role="alert" aria-live="assertive" data-testid="discussions-panel-create-error">
+                <AlertTriangle aria-hidden="true" /> {createError}
+              </p>
+            ) : null}
+          </form>
+        ) : null}
+      </div>
       <div className="discussions-panel__layout">
         <nav className="discussions-panel__rail" aria-label="Discussion categories" data-testid="discussions-panel-rail">
           {categoriesState === "loading" ? (

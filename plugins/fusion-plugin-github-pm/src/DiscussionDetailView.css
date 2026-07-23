@@ -180,6 +180,29 @@ indentation (desktop AND mobile) and the composer/reply-form layout this view ad
   gap: var(--space-xs);
 }
 
+/*
+FNXC:GithubPmDiscussions 2026-07-25-18:30:
+KB-007 mark/unmark-answer control CSS. Tokens only, reusing the `.btn` family; the answered
+state reuses the same success-color convention as `.discussion-detail__answered-badge--
+answered` above so "this is the accepted answer" reads consistently across the header badge
+and the per-comment control.
+*/
+.discussion-detail__answer-control-row {
+  display: flex;
+}
+
+.discussion-detail__mark-answer {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  align-self: flex-start;
+}
+
+.discussion-detail__mark-answer--answered {
+  color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 40%, var(--border));
+}
+
 /* Reply-thread indentation -- the ONE nesting level GitHub Discussions support. */
 .discussion-detail__reply-list {
   list-style: none;

@@ -217,3 +217,106 @@ describe("DiscussionDetailView", () => {
     expect(screen.queryByTestId("discussion-detail-back")).not.toBeInTheDocument();
   });
 });
+
+/*
+FNXC:GithubPmDiscussions 2026-07-25-18:35:
+KB-007 mark/unmark-answer control tests: presence for an answerable category, absence for a
+non-answerable one, absence on replies, mark then unmark POSTing the correct comment id +
+flag, and the confirm-writes gate.
+*/
+describe("DiscussionDetailView mark/unmark-answer control (KB-007)", () => {
+  it("renders on a top-level comment for an answerable (Q&A) category", async () => {
+    stubDetailFetch({ isAnswerable: true });
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} />);
+    expect(await screen.findByTestId("discussion-detail-mark-answer-DC_1")).toBeInTheDocument();
+  });
+
+  it("is ABSENT for a non-answerable category (on the comment, and there is no reply-level control either)", async () => {
+    stubDetailFetch({ isAnswerable: false });
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} />);
+    await screen.findByTestId("discussion-detail-comment-DC_1");
+    expect(screen.queryByTestId("discussion-detail-mark-answer-DC_1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("discussion-detail-mark-answer-DR_1")).not.toBeInTheDocument();
+  });
+
+  it("never renders a mark-answer control on a nested reply, even for an answerable category", async () => {
+    stubDetailFetch({ isAnswerable: true });
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} />);
+    await screen.findByTestId("discussion-detail-reply-DR_1");
+    expect(screen.queryByTestId("discussion-detail-mark-answer-DR_1")).not.toBeInTheDocument();
+  });
+
+  it("shows 'Mark as answer' when unanswered and 'Unmark answer' for the currently chosen answer comment", async () => {
+    stubDetailFetch({ isAnswerable: true, isAnswered: false, answerCommentId: null });
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} />);
+    expect(await screen.findByTestId("discussion-detail-mark-answer-DC_1")).toHaveTextContent("Mark as answer");
+    cleanup();
+
+    stubDetailFetch({ isAnswerable: true, isAnswered: true, answerCommentId: "DC_1" });
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} />);
+    expect(await screen.findByTestId("discussion-detail-mark-answer-DC_1")).toHaveTextContent("Unmark answer");
+  });
+
+  it("marks a comment as the answer (confirmWrites off), sending the exact comment id with no unmark flag, and reflects the refreshed state", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/discussions/answer") && init?.method === "POST") {
+        const sentBody = JSON.parse(String(init.body));
+        expect(sentBody.commentId).toBe("DC_1");
+        expect(sentBody.unmark).toBeUndefined();
+        expect(sentBody.confirmed).toBeUndefined();
+        return jsonResponse({ ok: true, repo: "acme/widgets", discussion: { discussionId: "D_1", isAnswered: true, answerCommentId: "DC_1" } });
+      }
+      return jsonResponse({ ok: true, repo: "acme/widgets", discussion: { ...BASE_DISCUSSION, isAnswerable: true, isAnswered: false, answerCommentId: null, comments: [BASE_COMMENT], commentsNextCursor: null } });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} confirmWrites={false} />);
+
+    const markButton = await screen.findByTestId("discussion-detail-mark-answer-DC_1");
+    expect(markButton).toHaveTextContent("Mark as answer");
+    fireEvent.click(markButton);
+
+    await waitFor(() => expect(screen.getByTestId("discussion-detail-mark-answer-DC_1")).toHaveTextContent("Unmark answer"));
+  });
+
+  it("unmarks a comment as the answer, sending unmark:true", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/discussions/answer") && init?.method === "POST") {
+        const sentBody = JSON.parse(String(init.body));
+        expect(sentBody.commentId).toBe("DC_1");
+        expect(sentBody.unmark).toBe(true);
+        return jsonResponse({ ok: true, repo: "acme/widgets", discussion: { discussionId: "D_1", isAnswered: false, answerCommentId: null } });
+      }
+      return jsonResponse({ ok: true, repo: "acme/widgets", discussion: { ...BASE_DISCUSSION, isAnswerable: true, isAnswered: true, answerCommentId: "DC_1", comments: [BASE_COMMENT], commentsNextCursor: null } });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} confirmWrites={false} />);
+
+    const markButton = await screen.findByTestId("discussion-detail-mark-answer-DC_1");
+    expect(markButton).toHaveTextContent("Unmark answer");
+    fireEvent.click(markButton);
+
+    await waitFor(() => expect(screen.getByTestId("discussion-detail-mark-answer-DC_1")).toHaveTextContent("Mark as answer"));
+  });
+
+  it("shows a confirm dialog and sends confirmed:true when confirmWrites is on", async () => {
+    mockConfirm.mockResolvedValue(true);
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/discussions/answer") && init?.method === "POST") {
+        const sentBody = JSON.parse(String(init.body));
+        expect(sentBody.confirmed).toBe(true);
+        return jsonResponse({ ok: true, repo: "acme/widgets", discussion: { discussionId: "D_1", isAnswered: true, answerCommentId: "DC_1" } });
+      }
+      return jsonResponse({ ok: true, repo: "acme/widgets", discussion: { ...BASE_DISCUSSION, isAnswerable: true, isAnswered: false, answerCommentId: null, comments: [BASE_COMMENT], commentsNextCursor: null } });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<DiscussionDetailView repo="acme/widgets" discussionNumber={7} confirmWrites />);
+
+    fireEvent.click(await screen.findByTestId("discussion-detail-mark-answer-DC_1"));
+
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("discussion-detail-mark-answer-DC_1")).toHaveTextContent("Unmark answer"));
+  });
+});

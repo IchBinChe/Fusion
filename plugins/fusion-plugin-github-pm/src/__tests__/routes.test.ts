@@ -37,13 +37,15 @@ describe("github-pm plugin routes", () => {
     vi.unstubAllGlobals();
   });
 
-  it("registers the /status, /auth/diagnostics, and FUSI-004 repo-config routes", () => {
+  it("registers the /status, /auth/diagnostics, FUSI-004 repo-config, and FUSI-012 issues routes", () => {
     expect(githubPmRoutes.map((route) => `${route.method} ${route.path}`)).toEqual([
       "GET /status",
       "GET /auth/diagnostics",
       "GET /repo-config",
       "PUT /repo-config",
       "PUT /repo-config/select",
+      "GET /issues/list",
+      "GET /issues/filter-options",
     ]);
   });
 });

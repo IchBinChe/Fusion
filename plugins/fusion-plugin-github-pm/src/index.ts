@@ -301,3 +301,15 @@ export {
   postDiscussionComment,
 } from "./discussion-routes.js";
 export { githubPmAddDiscussionCommentTool } from "./tools.js";
+/*
+FNXC:GithubPmDiscussions 2026-07-25-18:40:
+KB-007 re-exports: the create-discussion + mark/unmark-answer client types/methods (declared
+in github-client.ts), the new write-route handlers (extending the SAME `discussionRoutes`
+array already re-exported above), and the two new agent tools. Same one-export-block-per-
+feature precedent as every earlier block. DiscussionsPanel.tsx/DiscussionDetailView.tsx/their
+CSS are deliberately NOT re-exported here (React/CSS modules stay out of this server entry
+point per the FUSI-001 constraint noted at the top of this file).
+*/
+export type { CreateDiscussionInput, GitHubCreatedDiscussion, GitHubDiscussionAnswerResult } from "./github-client.js";
+export { postDiscussionCreate, postDiscussionAnswer } from "./discussion-routes.js";
+export { githubPmCreateDiscussionTool, githubPmMarkDiscussionAnswerTool } from "./tools.js";

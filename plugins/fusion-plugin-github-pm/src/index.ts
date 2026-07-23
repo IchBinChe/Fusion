@@ -68,6 +68,14 @@ export type {
   GitHubLabelListOptions,
   GitHubLabel,
   GitHubTokenScopes,
+  GitHubIssueListPageOptions,
+  GitHubIssueLabelSummary,
+  GitHubIssueAssigneeSummary,
+  GitHubIssueSummary,
+  GitHubIssueListPage,
+  GitHubIssueSearchOptions,
+  GitHubIssueSearchPage,
+  GitHubMilestone,
 } from "./github-client.js";
 /*
 FNXC:GithubPmAuth 2026-07-24-00:25:

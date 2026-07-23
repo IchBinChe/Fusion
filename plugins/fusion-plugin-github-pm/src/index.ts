@@ -68,6 +68,8 @@ export type {
   GitHubLabelListOptions,
   GitHubLabel,
   GitHubTokenScopes,
+  GitHubDiscussionListOptions,
+  GitHubDiscussionListItem,
 } from "./github-client.js";
 /*
 FNXC:GithubPmAuth 2026-07-24-00:25:

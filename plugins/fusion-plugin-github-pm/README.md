@@ -320,7 +320,7 @@ See `src/__tests__/github-client.test.ts`, `discussion-routes.test.ts`, and `Dis
 
 ## Discussion detail, threaded comments, and replies (KB-006)
 
-Selecting a discussion in `DiscussionsPanel` (via its optional `onSelectDiscussion` callback) mounts `DiscussionDetailView` in the SAME `discussions` tabpanel, toggling with the browse panel (mirroring the issues tab's panel↔detail toggle) — full discussion rendering plus GitHub's exact two-level comment→reply thread, with a top-level comment composer and a per-comment reply composer. Answer-marking and upvote-toggling remain out of scope (KB-007); this feature is read/reply only.
+Selecting a discussion in `DiscussionsPanel` (via its optional `onSelectDiscussion` callback) mounts `DiscussionDetailView` in the SAME `discussions` tabpanel, toggling with the browse panel (mirroring the issues tab's panel↔detail toggle) — full discussion rendering plus GitHub's exact two-level comment→reply thread, with a top-level comment composer and a per-comment reply composer. Answer-marking is added by KB-007 (see below); upvote-toggling remains out of scope.
 
 **Client methods** (`src/github-client.ts`), additive alongside the KB-005 browse types (which stay unchanged):
 
@@ -346,6 +346,31 @@ Selecting a discussion in `DiscussionsPanel` (via its optional `onSelectDiscussi
 **Agent tool** (`src/tools.ts`): `github_pm_add_discussion_comment` posts a new top-level comment or a reply (mirrors the FUSI-014/KB-002/KB-003 write-tool shape — confirmation gate before any client call, authoritative created-comment result reported via `textResult`, no browser pub/sub call from this server-side tool).
 
 See `src/__tests__/github-client.test.ts`, `discussion-routes.test.ts`, `DiscussionDetailView.test.tsx`, and `tools.test.ts` for the two-level-nesting mapping, cursor-pagination-to-exhaustion, parent-linkage invariant (top-level post sends no `replyToId`; a reply sends the exact parent id and GitHub's returned `replyToId` matches), and confirmation-gate coverage.
+
+## Create discussions & mark answers (KB-007)
+
+Create a new discussion with category selection (extending the `addDiscussionComment`/discussion-write precedent from KB-006), and mark/unmark a top-level comment as the accepted answer in Q&A (answerable) categories.
+
+**Client methods** (`src/github-client.ts`), additive alongside the KB-005/KB-006 discussion types (which stay unchanged):
+
+- `getRepositoryId(owner, repo)` — a dedicated `repository(owner,name){ id }` GraphQL read, resolving the repository's GraphQL node id GitHub's `createDiscussion` mutation requires. Kept as its OWN minimal probe rather than folded into `getRepositoryFeatures` (which stays unchanged) or `listDiscussionCategories` (whose array-shaped return would otherwise have to change) — the create-discussion route reuses this single extra read rather than adding a second one on top of an already-in-hand category id.
+- `createDiscussion(owner, repo, { categoryId, title, body? })` — resolves the repository node id via `getRepositoryId`, then calls the `createDiscussion` mutation with `{ repositoryId, categoryId, title, body }` (`body` defaults to `""` when omitted, since GitHub's input requires a non-null body). Returns GitHub's authoritative created discussion (`id`, `number`, `url`, `title`, `categoryId`, `categoryName`) — the round-trip proof it landed in the CHOSEN category.
+- `markDiscussionCommentAsAnswer(commentId)` / `unmarkDiscussionCommentAsAnswer(commentId)` — call the matching mutation with `{ id: commentId }` (only a TOP-LEVEL `DiscussionComment` node id is valid). Both return the SAME shape, `{ discussionId, isAnswered, answerCommentId }`, mapped from GitHub's refreshed parent `discussion { id isAnswered answer { id } }` payload — never a client-fabricated optimistic toggle.
+- `getDiscussionDetail` (KB-006) is extended additively: the detail query now also selects `isAnswered` and `answer { id }`, and `GitHubDiscussionDetail` gains `isAnswered: boolean` and `answerCommentId: string | null` alongside the existing `answerChosenAt`/`isAnswerable` fields — the detail view's answer-control gating source.
+
+**Routes** (`src/discussion-routes.ts`, extending the same `discussionRoutes` array KB-005/KB-006 established):
+
+- `POST /discussions/create { repo?, categoryId, title, body?, confirmed? }` → `{ ok, repo, discussion }`. 400 `validation_error` on a missing resolved repo/`categoryId`/`title`. Gated by the SAME `requireConfirmation` guard every write route in this plugin uses, run BEFORE `requireClient`/any GitHub call.
+- `POST /discussions/answer { repo?, commentId, unmark?, confirmed? }` → `{ ok, repo, discussion: { discussionId, isAnswered, answerCommentId } }`. Marks by default; passing `unmark: true` unmarks instead — ONE route with a flag rather than a second near-duplicate handler, so both directions share validation/confirmation/error-mapping. 400 `validation_error` on a missing resolved repo/`commentId`.
+
+**Agent tools** (`src/tools.ts`): `github_pm_create_discussion` (params: `repo?`, `categoryId`, `title`, `body?`, `confirmed?`) and `github_pm_mark_discussion_answer` (params: `repo?`, `commentId`, `unmark?`, `confirmed?`) — mirror the FUSI-014/KB-002/KB-003/KB-006 write-tool shape exactly: `requireToolConfirmation` runs before `resolveRepoAndClient`/any client call, and the authoritative result is reported via `textResult`. Server-side only — no browser pub/sub call.
+
+**UI:**
+
+- `DiscussionsPanel.tsx` gains its ONE create-discussion form (a "New discussion" toggle): a category `<select>` populated from the SAME categories fetch the rail already loaded (option value = category `id`, label = emoji + name — never the category name as the submitted value), a title input, and a body textarea. A repo with zero discussion categories disables the submit and shows a hint instead of an orphaned select. Honors `confirmWrites` (now passed into the panel from `GitHubPmView.tsx`) exactly like `IssueWritePanel`'s create form — a confirm dialog when the gate is ON, `confirmed: true` sent when confirmed. A successful create refreshes the discussion list.
+- `DiscussionDetailView.tsx` gains a per-**top-level**-comment mark/unmark-answer control, rendered ONLY when `discussion.isAnswerable === true` (driven by GitHub's own category flag, never a hardcoded category-name list) — absent entirely for a non-answerable category and NEVER rendered on a nested reply (GitHub only allows a top-level comment to be the answer). The currently-chosen answer comment shows "Unmark answer"; every other top-level comment shows "Mark as answer". Clicking honors `confirmWrites` and, on success, updates `isAnswered`/`answerCommentId` from GitHub's authoritative response — never an optimistic guess.
+
+See `src/__tests__/github-client.test.ts`, `discussion-routes.test.ts`, `tools.test.ts`, `DiscussionsPanel.test.tsx`, and `DiscussionDetailView.test.tsx` for the resolved-repository-node-id + category-id round-trip, mark/unmark comment-id + refreshed-state assertions, the `isAnswerable`-gating fidelity (present for Q&A, absent for non-Q&A and on replies), the zero-category disabled-submit state, and the confirmation-gate (zero-GitHub-calls-when-unconfirmed) coverage.
 
 ## Write confirmation (`confirmWrites`) (FUSI-017)
 
@@ -427,7 +452,7 @@ Plugin-scoped under `/api/plugins/fusion-plugin-github-pm/*`:
 - `POST /issues/create`, `PUT /issues/update`, `PUT /issues/state`, `POST /issues/comments`, `PUT /issues/comments` — issue create/edit/comment/close-reopen writes (FUSI-014); each requires `confirmed: true` in the body when `confirmWrites` is ON (FUSI-017); see the section above.
 - `GET /labels/list` — label list with open-issue usage counts (KB-002); not gated. `POST /labels/create`, `PUT /labels/update`, `POST /labels/delete` — label create/update/delete (KB-002); each requires `confirmed: true` in the body when `confirmWrites` is ON; see the section above.
 - `GET /milestones/list`, `POST /milestones/create`, `PUT /milestones/update`, `PUT /milestones/state`, `POST /milestones/delete`, `POST /milestones/reassign-open-issues` — milestone list/create/edit/close-reopen/delete and close-with-open-issues reassignment (KB-003); each write requires `confirmed: true` in the body when `confirmWrites` is ON; see the section above.
-- `GET /discussions/categories`, `GET /discussions/list` — discussion category rail + search/sort/answered browse (KB-005); not gated. `GET /discussions/detail`, `GET /discussions/comments`, `GET /discussions/replies` — discussion detail plus lazy comment/reply pagination (KB-006); not gated. `POST /discussions/comments` — post a new top-level discussion comment or a reply (KB-006); requires `confirmed: true` in the body when `confirmWrites` is ON; see the Discussion detail section above.
+- `GET /discussions/categories`, `GET /discussions/list` — discussion category rail + search/sort/answered browse (KB-005); not gated. `GET /discussions/detail`, `GET /discussions/comments`, `GET /discussions/replies` — discussion detail plus lazy comment/reply pagination (KB-006); not gated. `POST /discussions/comments` — post a new top-level discussion comment or a reply (KB-006); requires `confirmed: true` in the body when `confirmWrites` is ON; see the Discussion detail section above. `POST /discussions/create` — create a discussion in a chosen category (KB-007); requires `confirmed: true` in the body when `confirmWrites` is ON. `POST /discussions/answer` — mark (default) or unmark (`unmark: true`) a top-level comment as the Q&A answer (KB-007); requires `confirmed: true` in the body when `confirmWrites` is ON; see the Create discussions & mark answers section above.
 
 ## Agent tools
 
@@ -436,6 +461,7 @@ Plugin-scoped under `/api/plugins/fusion-plugin-github-pm/*`:
 - `github_pm_create_label`, `github_pm_update_label`, `github_pm_delete_label` — label write operations (KB-002); each requires a `confirmed: true` parameter when `confirmWrites` is ON; see the section above.
 - `github_pm_create_milestone`, `github_pm_update_milestone`, `github_pm_set_milestone_state`, `github_pm_delete_milestone` — milestone write operations (KB-003); each requires a `confirmed: true` parameter when `confirmWrites` is ON; see the Milestone management section above.
 - `github_pm_add_discussion_comment` — post a new top-level discussion comment, or a reply when `replyToId` is supplied (KB-006); requires a `confirmed: true` parameter when `confirmWrites` is ON; see the Discussion detail section above.
+- `github_pm_create_discussion`, `github_pm_mark_discussion_answer` — create a discussion in a chosen category, and mark/unmark a top-level comment as the Q&A answer (KB-007); each requires a `confirmed: true` parameter when `confirmWrites` is ON; see the Create discussions & mark answers section above.
 
 ## Limitations and non-goals (FUSI-001/FUSI-002)
 

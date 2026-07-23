@@ -169,3 +169,4 @@ export {
   type RepoConfigMap,
 } from "./repo-config.js";
 export { repoConfigRoutes, getRepoConfig, putRepoConfig, selectRepoConfig } from "./repo-config-routes.js";
+export { issueRoutes, getIssueDetail, getIssueComments } from "./issue-routes.js";
